@@ -225,3 +225,30 @@ select { width: auto; }
 .checklist input[type="checkbox"] { width: 1.25rem; height: 1.25rem; margin-top: 0.15rem; flex: none; }
 
 .footer { color: var(--muted); padding: 1rem 0.25rem 2rem; }
+
+.mark-payment { background: #a8e6cf; }
+.panel-dragover { outline: 3px dashed var(--accent); outline-offset: -6px; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+.file-status { color: #1e7d46; font-weight: 600; margin: 0.4rem 0; }
+.file-error {
+  color: #8f1d1d; background: #fdecec; border: 1.5px solid #c0392b;
+  border-radius: 10px; padding: 0.6rem 0.9rem; margin: 0.4rem 0;
+}
+.print-only { display: none; }
+
+@media print {
+  .hero, .no-print, .example-row, .button, .chip, .skip-link,
+  #letter-input, label[for="letter-input"], .row-between { display: none !important; }
+  .print-only { display: block; }
+  .print-only h1 { margin: 0 0 0.2rem; font-size: 1.6rem; }
+  .page { max-width: none; padding: 0; }
+  .layout { grid-template-columns: 1fr; }
+  .panel { border: none; border-radius: 0; padding: 0.5rem 0; }
+  .letter-view { max-height: none; overflow: visible; }
+  .mark { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .finding { break-inside: avoid; }
+  textarea { border: 1px solid #999; }
+}

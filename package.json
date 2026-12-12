@@ -12,6 +12,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "pdfjs-dist": "^4.10.38",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -25,5 +26,5 @@
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
   },
-  "description": "FristenPilot \u2014 local-first rescue assistant for German official letters"
+  "description": "FristenPilot — local-first rescue assistant for German official letters"
 }

@@ -62,6 +62,26 @@ export function addDaysIso(iso: string, days: number): string {
   return date.toISOString().slice(0, 10)
 }
 
+export function addMonthsIso(iso: string, months: number): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  const target = new Date(Date.UTC(y, m - 1 + months, 1))
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
+  return isoFromParts(target.getUTCFullYear(), target.getUTCMonth() + 1, Math.min(d, lastDay)) ?? iso
+}
+
+/** Add working days (Mon-Fri). Public holidays are NOT taken into account. */
+export function addWorkingDaysIso(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  let remaining = days
+  while (remaining > 0) {
+    date.setUTCDate(date.getUTCDate() + 1)
+    const dow = date.getUTCDay()
+    if (dow !== 0 && dow !== 6) remaining -= 1
+  }
+  return date.toISOString().slice(0, 10)
+}
+
 function todayIso(now: Date): string {
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
@@ -76,6 +96,9 @@ const DEADLINE_CUES = [
   'fällig', 'zahlbar', 'zu zahlen', 'anmelden', 'anmeldung',
   'rückmeldung', 'beantragen', 'termin', 'erscheinen', 'antworten',
   'stellungnahme', 'widerspruch', 'ablauf', 'endet', 'stichtag',
+  'nicht später als', 'eingehend', 'posteingang', 'vorliegen',
+  'zu entrichten', 'überweisen', 'einzuzahlen', 'begleichen',
+  'nachreichen', 'einsenden', 'zusenden', 'wahrnehmen', 'geltend machen',
 ]
 
 const LETTER_DATE_CUES = ['datum', 'den ', ', den', 'vom ']
@@ -89,14 +112,30 @@ function contextAround(text: string, start: number, end: number, chars = 90): st
     .toLowerCase()
 }
 
-interface RawDate { start: number; end: number; iso: string }
+interface RawDate {
+  start: number
+  end: number
+  /** Empty for dates written without a year; inferred later. */
+  iso: string
+  day?: number
+  month?: number
+}
+
+const MONTH_PATTERN =
+  'Januar|Februar|März|Maerz|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|Jan|Feb|Mär|Apr|Jun|Jul|Aug|Sep|Sept|Okt|Nov|Dez'
 
 function findDates(text: string): RawDate[] {
   const found: RawDate[] = []
+  const overlaps = (start: number, end: number) =>
+    found.some((f) => start < f.end && end > f.start)
   const push = (start: number, end: number, iso: string | null) => {
-    if (!iso) return
-    if (found.some((f) => start < f.end && end > f.start)) return
+    if (!iso || overlaps(start, end)) return
     found.push({ start, end, iso })
+  }
+  const pushNoYear = (start: number, end: number, day: number, month: number) => {
+    if (overlaps(start, end)) return
+    if (!isoFromParts(2028, month, day)) return // 2028 is a leap year: validates day/month
+    found.push({ start, end, iso: '', day, month })
   }
 
   // dd.mm.yyyy (also dd/mm/yyyy and dd-mm-yyyy as written in some letters)
@@ -105,21 +144,55 @@ function findDates(text: string): RawDate[] {
     push(m.index, m.index + m[0].length, isoFromParts(+m[3], +m[2], +m[1]))
   }
 
+  // ISO yyyy-mm-dd (portals / e-mail notifications)
+  const iso = /\b(\d{4})-(\d{2})-(\d{2})\b/g
+  for (let m = iso.exec(text); m; m = iso.exec(text)) {
+    push(m.index, m.index + m[0].length, isoFromParts(+m[1], +m[2], +m[3]))
+  }
+
+  // dd.mm.yy (15.01.27) — dotted only, to avoid clashing with file/section numbers
+  const shortYear = /\b(\d{1,2})\.(\d{1,2})\.(\d{2})\b/g
+  for (let m = shortYear.exec(text); m; m = shortYear.exec(text)) {
+    push(m.index, m.index + m[0].length, isoFromParts(2000 + +m[3], +m[2], +m[1]))
+  }
+
   // 15. Januar 2027 / 15. Jan. 2027
-  const named =
-    /\b(\d{1,2})\.\s*(Januar|Februar|März|Maerz|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|Jan|Feb|Mär|Apr|Jun|Jul|Aug|Sep|Sept|Okt|Nov|Dez)\.?\s+(\d{4})\b/gi
+  const named = new RegExp(`\\b(\\d{1,2})\\.\\s*(${MONTH_PATTERN})\\.?\\s+(\\d{4})\\b`, 'gi')
   for (let m = named.exec(text); m; m = named.exec(text)) {
     const month = MONTHS[m[2].toLowerCase()]
     push(m.index, m.index + m[0].length, isoFromParts(+m[3], month, +m[1]))
   }
 
+  // No year: "bis zum 15. Januar" / "bis 15.01." — common in real letters.
+  // Only kept later if deadline wording is nearby (see caller), because a
+  // bare day/month is otherwise too ambiguous (birthdays, section numbers).
+  const namedNoYear = new RegExp(`\\b(\\d{1,2})\\.\\s*(${MONTH_PATTERN})\\b(?!\\.?\\s*\\d{4})`, 'gi')
+  for (let m = namedNoYear.exec(text); m; m = namedNoYear.exec(text)) {
+    pushNoYear(m.index, m.index + m[0].length, +m[1], MONTHS[m[2].toLowerCase()])
+  }
+  const numericNoYear = /\b(\d{1,2})\.(\d{1,2})\.(?!\d)/g
+  for (let m = numericNoYear.exec(text); m; m = numericNoYear.exec(text)) {
+    pushNoYear(m.index, m.index + m[0].length, +m[1], +m[2])
+  }
+
   return found.sort((a, b) => a.start - b.start)
+}
+
+/** Infer the year for a date written without one: the next such date on/after the base. */
+function inferYearIso(day: number, month: number, baseIso: string): string | null {
+  const baseYear = Number(baseIso.slice(0, 4))
+  for (const year of [baseYear, baseYear + 1]) {
+    const candidate = isoFromParts(year, month, day)
+    if (candidate && candidate >= baseIso) return candidate
+  }
+  return isoFromParts(baseYear + 1, month, day)
 }
 
 const NUMBER_WORDS: Record<string, number> = {
   ein: 1, eine: 1, einem: 1, einen: 1, einer: 1, eines: 1,
   zwei: 2, drei: 3, vier: 4, fünf: 5, sechs: 6, sieben: 7,
-  acht: 8, neun: 9, zehn: 10, vierzehn: 14, dreißig: 30,
+  acht: 8, neun: 9, zehn: 10, elf: 11, zwölf: 12, dreizehn: 13,
+  vierzehn: 14, fünfzehn: 15, zwanzig: 20, dreißig: 30, sechzig: 60, neunzig: 90,
 }
 
 function extractDatesAndDeadlines(
@@ -155,7 +228,24 @@ function extractDatesAndDeadlines(
         (cue) => before.trimEnd().endsWith(cue.trim()) || sentenceBefore.includes(cue),
       )
 
-    if (isLetterDate && !hasCue) {
+    if (!raw.iso) {
+      // Date written without a year: only trust it as a deadline when the
+      // sentence carries deadline wording, and flag the inferred year.
+      if (!hasCue || raw.day === undefined || raw.month === undefined) continue
+      const base = letterDateIso ?? todayIso(now)
+      const inferred = inferYearIso(raw.day, raw.month, base)
+      if (!inferred) continue
+      extractions.push(make(text, {
+        kind: 'deadline', label: 'Deadline (year inferred)',
+        value: `≈ ${formatIsoDate(inferred)} (year inferred)`,
+        detail:
+          `The letter writes “${text.slice(raw.start, raw.end)}” without a year. ` +
+          `The year was inferred as the next such date after ${letterDateIso ? 'the letter date' : 'today'} — please verify.`,
+        start: raw.start, end: raw.end,
+        confidence: 'uncertain', uncertain: true, yearInferred: true,
+        isoDate: inferred,
+      }))
+    } else if (isLetterDate && !hasCue) {
       letterDateIso ??= raw.iso
       extractions.push(make(text, {
         kind: 'date', label: 'Letter date', value: formatIsoDate(raw.iso),
@@ -176,26 +266,57 @@ function extractDatesAndDeadlines(
     }
   }
 
-  // Relative deadlines: "innerhalb von zwei Wochen", "binnen 14 Tagen", …
-  const relative =
-    /\b(?:innerhalb von|innerhalb eines|innerhalb einer|binnen|innerhalb)\s+(\d+|einem|einer|eines|einen|eine|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|vierzehn|dreißig)\s+(Tagen?|Wochen?|Monaten?|Monats?)\b/gi
-  for (let m = relative.exec(text); m; m = relative.exec(text)) {
-    const amount = /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : NUMBER_WORDS[m[1].toLowerCase()]
-    if (!amount) continue
-    const unit = m[2].toLowerCase()
-    const days = unit.startsWith('woche') ? amount * 7 : unit.startsWith('monat') ? amount * 30 : amount
-    const base = letterDateIso ?? todayIso(now)
-    const estimate = addDaysIso(base, days)
-    extractions.push(make(text, {
-      kind: 'relative-deadline',
-      label: 'Relative deadline (uncertain)',
-      value: `≈ ${formatIsoDate(estimate)} (estimated)`,
-      detail:
-        `“${m[0]}” — counted from ${letterDateIso ? 'the letter date' : 'today (no letter date found)'}. ` +
-        'Delivery dates and working-day rules can shift this. Confirm the exact date with the sender.',
-      start: m.index, end: m.index + m[0].length,
-      confidence: 'uncertain', uncertain: true, isoDate: estimate,
-    }))
+  // Relative deadlines: "innerhalb von zwei Wochen", "binnen 14 Tagen",
+  // "innerhalb eines Monats nach Bekanntgabe", "Frist von vier Wochen",
+  // "spätestens zwei Wochen nach Erhalt", "innerhalb von 10 Werktagen", …
+  const NUM =
+    '\\d+|einem|einer|eines|einen|eine|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|zwanzig|dreißig|sechzig|neunzig'
+  const UNIT =
+    'Kalendertagen?|Werktagen?|Arbeitstagen?|Tagen?|Wochen?|Monaten?|Monats?|Jahren?|Jahres?'
+  const relativePatterns = [
+    new RegExp(
+      `\\b(?:innerhalb von|innerhalb|binnen)(?:\\s+einer\\s+Frist\\s+von)?\\s+(${NUM})\\s+(${UNIT})\\b`,
+      'gi',
+    ),
+    new RegExp(`\\bFrist\\s+(?:von|beträgt)\\s+(${NUM})\\s+(${UNIT})\\b`, 'gi'),
+    new RegExp(
+      `\\b(?:spätestens\\s+)?(${NUM})\\s+(${UNIT})\\s+nach\\s+(?:Erhalt|Bekanntgabe|Zustellung|Eingang|Zugang)\\b`,
+      'gi',
+    ),
+  ]
+  const relativeSpans: { start: number; end: number }[] = []
+  for (const relative of relativePatterns) {
+    for (let m = relative.exec(text); m; m = relative.exec(text)) {
+      const start = m.index
+      const end = m.index + m[0].length
+      if (relativeSpans.some((sp) => start < sp.end && end > sp.start)) continue
+      const amount = /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : NUMBER_WORDS[m[1].toLowerCase()]
+      if (!amount) continue
+      relativeSpans.push({ start, end })
+      const unit = m[2].toLowerCase()
+      const base = letterDateIso ?? todayIso(now)
+      const isWorkingDays = unit.startsWith('werktag') || unit.startsWith('arbeitstag')
+      const estimate = unit.startsWith('woche')
+        ? addDaysIso(base, amount * 7)
+        : unit.startsWith('monat')
+          ? addMonthsIso(base, amount)
+          : unit.startsWith('jahr')
+            ? addMonthsIso(base, amount * 12)
+            : isWorkingDays
+              ? addWorkingDaysIso(base, amount)
+              : addDaysIso(base, amount)
+      extractions.push(make(text, {
+        kind: 'relative-deadline',
+        label: 'Relative deadline (uncertain)',
+        value: `≈ ${formatIsoDate(estimate)} (estimated)`,
+        detail:
+          `“${m[0]}” — counted from ${letterDateIso ? 'the letter date' : 'today (no letter date found)'}` +
+          `${isWorkingDays ? ', skipping Saturdays and Sundays (public holidays not included)' : ''}. ` +
+          'Delivery dates (Bekanntgabe) and holiday rules can shift this. Confirm the exact date with the sender.',
+        start, end,
+        confidence: 'uncertain', uncertain: true, isoDate: estimate,
+      }))
+    }
   }
 
   return { extractions, letterDateIso }
@@ -203,7 +324,8 @@ function extractDatesAndDeadlines(
 
 /** Parse a German-formatted number: 1.234,56 -> 1234.56 ; 250 -> 250 */
 export function parseGermanAmount(raw: string): number {
-  const cleaned = raw.replace(/\s/g, '').replace(/\./g, '').replace(',', '.')
+  // "93,-" / "93,--" is the German shorthand for exactly 93.00.
+  const cleaned = raw.replace(/\s/g, '').replace(/,-+$/, '').replace(/\./g, '').replace(',', '.')
   return parseFloat(cleaned)
 }
 
@@ -215,9 +337,9 @@ function extractAmounts(text: string): Extraction[] {
   const out: Extraction[] = []
   const patterns = [
     // 1.234,56 € / 250 € / 250,00 Euro
-    /\b(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d+(?:,\d{2})?)\s*(?:€|Euro\b|EUR\b)/g,
-    // € 1.234,56 / EUR 250,00
-    /(?:€|EUR)\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d+(?:,\d{2})?)/g,
+    /\b(\d{1,3}(?:\.\d{3})*(?:,\d{2}|,-{1,2})?|\d+(?:,\d{2}|,-{1,2})?)\s*(?:€|Euro\b|EUR\b)/g,
+    // € 1.234,56 / EUR 250,00 / € 93,-
+    /(?:€|EUR)\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2}|,-{1,2})?|\d+(?:,\d{2}|,-{1,2})?)/g,
   ]
   for (const pattern of patterns) {
     for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
@@ -277,15 +399,23 @@ function extractDocuments(text: string): Extraction[] {
     const aliases = [...doc.aliases].sort((a, b) => b.length - a.length)
     let matched: { start: number; end: number } | null = null
     for (const alias of aliases) {
-      const re = new RegExp(escapeRegExp(alias), 'i')
-      const m = re.exec(text)
-      if (m) {
-        // Skip explicit negations like "X ist nicht erforderlich".
+      const re = new RegExp(escapeRegExp(alias), 'gi')
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        // Skip explicit negations: "X ist nicht erforderlich",
+        // "kein Passfoto erforderlich", "X entfällt", …
         const after = text.slice(m.index + m[0].length, m.index + m[0].length + 40).toLowerCase()
-        if (after.includes('nicht erforderlich') || after.includes('nicht nötig')) continue
+        const before = text.slice(Math.max(0, m.index - 35), m.index).toLowerCase()
+        const negated =
+          after.includes('nicht erforderlich') ||
+          after.includes('nicht nötig') ||
+          after.includes('nicht beizufügen') ||
+          after.includes('entfällt') ||
+          /\bkein\w*\s+(\w+\s+)?$/.test(before)
+        if (negated) continue
         matched = { start: m.index, end: m.index + m[0].length }
         break
       }
+      if (matched) break
     }
     if (matched) {
       out.push(make(text, {
@@ -369,7 +499,7 @@ function extractRisks(text: string): Extraction[] {
 function extractReferences(text: string): Extraction[] {
   const out: Extraction[] = []
   const re =
-    /\b(Aktenzeichen|Geschäftszeichen|Steuernummer|Matrikelnummer|Kundennummer|Beitragsnummer|Vorgangsnummer)\s*[:.]?\s*([A-Z0-9][A-Z0-9/-]{2,})/gi
+    /\b(Aktenzeichen|Geschäftszeichen|Steuernummer|Matrikelnummer|Kundennummer|Beitragsnummer|Vorgangsnummer|Kassenzeichen|Rechnungsnummer|Versichertennummer)\s*[:.]?\s*([A-Z0-9][A-Z0-9/-]{2,})/gi
   for (let m = re.exec(text); m; m = re.exec(text)) {
     out.push(make(text, {
       kind: 'reference', label: m[1], value: m[2],
@@ -378,6 +508,65 @@ function extractReferences(text: string): Extraction[] {
     }))
   }
   return out
+}
+
+/** ISO 13616 mod-97 check — catches mistyped / mis-OCRed IBAN digits. */
+export function isValidIban(raw: string): boolean {
+  const iban = raw.replace(/\s/g, '').toUpperCase()
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false
+  const rearranged = iban.slice(4) + iban.slice(0, 4)
+  let remainder = 0
+  for (const ch of rearranged) {
+    const digits = ch >= 'A' && ch <= 'Z' ? String(ch.charCodeAt(0) - 55) : ch
+    for (const d of digits) remainder = (remainder * 10 + Number(d)) % 97
+  }
+  return remainder === 1
+}
+
+export function formatIban(raw: string): string {
+  return raw.replace(/\s/g, '').toUpperCase().replace(/(.{4})/g, '$1 ').trim()
+}
+
+function extractPaymentDetails(text: string): Extraction[] {
+  const out: Extraction[] = []
+
+  // German IBANs (22 chars), grouped or ungrouped. Checksum is verified so a
+  // single wrong digit — easy when copying from a letter — is flagged.
+  const ibanRe = /\bDE\d{2}(?:\s?\d{4}){4}\s?\d{2}\b/gi
+  for (let m = ibanRe.exec(text); m; m = ibanRe.exec(text)) {
+    const valid = isValidIban(m[0])
+    out.push(make(text, {
+      kind: 'payment', label: 'IBAN', value: formatIban(m[0]),
+      detail: valid
+        ? 'IBAN checksum (mod-97) is valid. Still compare every digit with the letter before paying.'
+        : 'IBAN checksum (mod-97) FAILED — a digit may have been copied or scanned incorrectly. Do not pay to this IBAN without checking the original letter.',
+      start: m.index, end: m.index + m[0].length,
+      confidence: valid ? 'high' : 'uncertain', uncertain: !valid,
+      iban: m[0].replace(/\s/g, '').toUpperCase(),
+    }))
+  }
+
+  const bic = /\bBIC\s*[:.]?\s*([A-Z0-9]{8}(?:[A-Z0-9]{3})?)\b/g
+  for (let m = bic.exec(text); m; m = bic.exec(text)) {
+    out.push(make(text, {
+      kind: 'payment', label: 'BIC', value: m[1],
+      detail: 'Bank identifier code (BIC) printed in the letter.',
+      start: m.index, end: m.index + m[0].length, confidence: 'high',
+    }))
+  }
+
+  const purpose = /Verwendungszweck\s*[:.]?\s*([^\n.;]{3,80})/gi
+  for (let m = purpose.exec(text); m; m = purpose.exec(text)) {
+    const value = m[1].trim().replace(/\s+/g, ' ')
+    if (!value) continue
+    out.push(make(text, {
+      kind: 'payment', label: 'Verwendungszweck (payment reference)', value,
+      detail: 'Enter this exactly as the payment reference so the authority can match your payment.',
+      start: m.index, end: m.index + m[0].length, confidence: 'high',
+    }))
+  }
+
+  return out.sort((a, b) => a.start - b.start)
 }
 
 export function analyzeLetter(text: string, now: Date = new Date()): Analysis {
@@ -389,6 +578,9 @@ export function analyzeLetter(text: string, now: Date = new Date()): Analysis {
   const risks = extractRisks(trimmed)
   const sender = extractSender(trimmed)
   const references = extractReferences(trimmed)
+  const paymentDetails = extractPaymentDetails(trimmed)
+  const iban = paymentDetails.find((e) => e.iban)
+  const purpose = paymentDetails.find((e) => e.label.startsWith('Verwendungszweck'))
 
   const deadlines = dateExtractions
     .filter((e) => e.kind === 'deadline' || e.kind === 'relative-deadline')
@@ -414,12 +606,17 @@ export function analyzeLetter(text: string, now: Date = new Date()): Analysis {
   for (const d of deadlines) {
     if (d.kind === 'relative-deadline') {
       uncertainties.push(`Relative deadline “${d.excerpt}” is an estimate only — confirm the exact date with the sender.`)
+    } else if (d.yearInferred) {
+      uncertainties.push(`Deadline “${d.excerpt}” is written without a year — the year (${d.value}) was inferred. Verify it.`)
     } else if (d.uncertain) {
       uncertainties.push(`Date ${d.value} (“${d.excerpt}”) has no clear deadline wording nearby — verify what it refers to.`)
     }
     if (d.isoDate && d.isoDate < today) {
       uncertainties.push(`Deadline ${d.value} appears to be in the past. Act immediately and ask about restoring the deadline (Wiedereinsetzung) if needed.`)
     }
+  }
+  if (iban?.uncertain) {
+    uncertainties.push('The IBAN in the letter failed its checksum — a digit may be wrong. Compare it character by character with the original before paying.')
   }
   if (trimmed.trim() && !sender) uncertainties.push('Sender institution not recognised — check the letterhead.')
   if (trimmed.trim() && documents.length === 0 && amounts.length === 0) {
@@ -438,7 +635,12 @@ export function analyzeLetter(text: string, now: Date = new Date()): Analysis {
   for (const amount of amounts) {
     checklist.push({
       id: `check-${amount.id}`, label: `Verify and, if correct, pay ${amount.value}`,
-      detail: 'Use the reference (Verwendungszweck) from the letter. Keep the payment proof.',
+      detail:
+        (iban ? `IBAN: ${iban.value}${iban.uncertain ? ' (checksum failed — verify!)' : ''}. ` : '') +
+        (purpose
+          ? `Verwendungszweck: ${purpose.value}. `
+          : 'Use the reference (Verwendungszweck) from the letter. ') +
+        'Keep the payment proof.',
       dueIso, extractionId: amount.id,
     })
   }
@@ -472,6 +674,7 @@ export function analyzeLetter(text: string, now: Date = new Date()): Analysis {
   }
   if (documents.length) summaryParts.push(`${documents.length} required document(s) recognised.`)
   if (amounts.length) summaryParts.push(`Amount(s): ${amounts.map((a) => a.value).join(', ')}.`)
+  if (iban) summaryParts.push(iban.uncertain ? 'An IBAN was found but its checksum failed.' : 'Payment IBAN found (checksum valid).')
   if (risks.length) summaryParts.push(`Risk wording found: ${risks.map((r) => r.label.replace('Risk: ', '')).join(', ')}.`)
 
   const extractions = [
@@ -479,12 +682,13 @@ export function analyzeLetter(text: string, now: Date = new Date()): Analysis {
     ...references,
     ...dateExtractions,
     ...amounts,
+    ...paymentDetails,
     ...documents,
     ...risks,
   ].sort((a, b) => a.start - b.start)
 
   return {
-    extractions, deadlines, amounts, documents, risks, sender, references,
+    extractions, deadlines, amounts, documents, risks, sender, references, paymentDetails,
     primaryDeadline, riskLevel, uncertainties, checklist,
     summary: summaryParts.join(' ') || 'Paste a German official letter to see what it asks of you.',
   }

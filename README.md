@@ -24,16 +24,27 @@ download) and a polite German reply draft you can copy.
 
 ## Features
 
-- **Input:** paste German letter text, or load one of 3 synthetic examples
+- **Input:** paste German letter text, load one of 3 synthetic examples
   (residence-permit documents, tax-office payment notice, university
-  enrolment/exam registration).
+  enrolment/exam registration), or **open / drag & drop a PDF or .txt letter**.
+  PDFs are parsed locally with pdf.js (lazy-loaded only when a PDF is picked,
+  so the first page load stays small); nothing is uploaded. Scanned PDFs
+  without a text layer are reported honestly instead of being OCR-guessed.
 - **Local extraction (pure TypeScript, no backend):**
-  - Deadlines in `dd.mm.yyyy` and `15. Januar 2027` formats, distinguished from the
-    letter date; deadline wording (`bis zum`, `spätestens`, `fällig`, …) raises confidence.
+  - Deadlines in `dd.mm.yyyy`, `15.01.27`, ISO `2027-01-15` and
+    `15. Januar 2027` formats, distinguished from the letter date; deadline
+    wording (`bis zum`, `spätestens`, `fällig`, …) raises confidence. Dates
+    written **without a year** (`bis zum 15. Januar`) get the year inferred
+    and are flagged as uncertain.
   - Relative deadlines (`innerhalb von zwei Wochen`, `binnen 14 Tagen`,
-    `innerhalb von einem Monat`) are estimated from the letter date and **explicitly
-    flagged as uncertain**.
-  - Amounts in German format (`1.248,50 €`, `EUR 93,00`).
+    `innerhalb eines Monats nach Bekanntgabe`, `Frist von vier Wochen`,
+    `innerhalb von drei Werktagen`) are estimated from the letter date —
+    calendar months and weekend-skipping working days included — and
+    **explicitly flagged as uncertain**.
+  - Amounts in German format (`1.248,50 €`, `EUR 93,00`, `93,- €`), plus
+    **payment details**: IBAN with **mod-97 checksum validation** (a single
+    mistyped/mis-scanned digit is flagged instead of trusted), BIC and
+    Verwendungszweck, wired into the payment checklist item.
   - Required documents via a dictionary (Passfoto, Krankenversicherungsnachweis,
     Sperrkonto, Immatrikulationsbescheinigung, Mietvertrag, …), with English glosses.
   - Sender institution, reference numbers (Aktenzeichen, Steuernummer,
@@ -41,9 +52,11 @@ download) and a polite German reply draft you can copy.
     Säumniszuschlag, Vollstreckung, …) with a high/medium/low risk rating.
 - **Trust layer:** every extraction carries character offsets (`start`/`end`) into the
   original text; clicking a finding highlights the exact source fragment.
-- **Output:** risk card with days-remaining, uncertainty warnings, tickable action
-  checklist, `.ics` calendar file with reminders (7/3/1 days before + 1 day before),
-  and a German reply draft generated from the extracted facts with one-click copy.
+- **Output:** risk card with days-remaining (and a warning when a letter has
+  several deadlines), uncertainty warnings, tickable action checklist, `.ics`
+  calendar file with reminders (7/3/1 days before + 1 day before), a German
+  reply draft with one-click copy, and a **copy/share summary + print /
+  save-as-PDF** view to take to an advice centre.
 - **Accessible, responsive UI:** English interface, German letter content, labelled
   controls, visible focus, keyboard-reachable findings, system font stack, no external
   CDN assets (works offline after build).
@@ -60,6 +73,8 @@ src/
     examples.ts      3 fully synthetic example letters
     ics.ts           RFC 5545 .ics generation with VALARM reminders
     draft.ts         German reply-draft template filled from the analysis
+    fileInput.ts     local PDF (.txt) reading via lazy-loaded pdf.js
+    summary.ts       plain-text shareable summary built from the findings
     llm.ts           optional LLM provider interface + stub (see below)
     extract.test.ts  Vitest unit tests
 amplify.yml          AWS Amplify build settings
@@ -118,9 +133,12 @@ To plug in a real model:
 
 ## Known limitations
 
-- Rule-based extraction can miss unusual phrasing, scanned/OCR text with errors, and
-  documents outside the built-in dictionary. Uncertain items are flagged, but the
-  original letter remains the source of truth.
+- Rule-based extraction can miss unusual phrasing and documents outside the
+  built-in dictionary. Uncertain items are flagged, but the original letter
+  remains the source of truth.
+- Only PDFs with a text layer are read; scanned/photo letters are not OCRed
+  (OCR would add a multi-megabyte download and can silently misread digits —
+  the IBAN checksum shows why that matters). Paste the text instead.
 - Relative-deadline estimates ignore delivery fiction (e.g. the 3-day rule),
   weekends/public holidays and procedure-specific rules.
 - One primary deadline is used for the calendar file; letters with several deadlines

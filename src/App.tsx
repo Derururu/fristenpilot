@@ -4,6 +4,8 @@ import { EXAMPLE_LETTERS } from './lib/examples'
 import { generateICS } from './lib/ics'
 import { generateGermanDraft } from './lib/draft'
 import { getLLMConfig } from './lib/llm'
+import { extractTextFromFile } from './lib/fileInput'
+import { buildSummaryText } from './lib/summary'
 import type { Extraction } from './lib/types'
 
 const KIND_LABEL: Record<Extraction['kind'], string> = {
@@ -15,6 +17,7 @@ const KIND_LABEL: Record<Extraction['kind'], string> = {
   sender: 'Sender',
   risk: 'Risk',
   reference: 'Reference',
+  payment: 'Payment',
 }
 
 function HighlightedText({
@@ -63,7 +66,17 @@ function HighlightedText({
             id={`mark-${segment.extraction.id}`}
             className={`mark mark-${segment.extraction.kind}${segment.extraction.id === selectedId ? ' mark-selected' : ''}`}
             title={`${KIND_LABEL[segment.extraction.kind]}: ${segment.extraction.label}`}
+            role="button"
+            tabIndex={0}
+            aria-label={`${KIND_LABEL[segment.extraction.kind]}: ${segment.extraction.label} — ${segment.extraction.value}`}
+            aria-pressed={segment.extraction.id === selectedId}
             onClick={() => onSelect(segment.extraction!.id)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                onSelect(segment.extraction!.id)
+              }
+            }}
           >
             {segment.text}
           </mark>
@@ -81,6 +94,12 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [checked, setChecked] = useState<Record<string, boolean>>({})
   const [copied, setCopied] = useState(false)
+  const [summaryCopied, setSummaryCopied] = useState(false)
+  const [fileStatus, setFileStatus] = useState<string | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const [readingFile, setReadingFile] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [reminderDays, setReminderDays] = useState(3)
   const draftRef = useRef<HTMLTextAreaElement>(null)
 
@@ -122,6 +141,48 @@ export default function App() {
     URL.revokeObjectURL(url)
   }
 
+  const loadFile = async (file: File | undefined) => {
+    if (!file) return
+    setReadingFile(true)
+    setFileError(null)
+    setFileStatus(`Reading “${file.name}” locally…`)
+    try {
+      const result = await extractTextFromFile(file)
+      setText(result.text)
+      setActiveExample(null)
+      setSelectedId(null)
+      setChecked({})
+      setCopied(false)
+      setFileStatus(`Loaded ${result.sourceLabel} — read on this device, nothing was uploaded.`)
+    } catch (error) {
+      setFileStatus(null)
+      setFileError(error instanceof Error ? error.message : 'Could not read that file.')
+    } finally {
+      setReadingFile(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const copySummary = async () => {
+    const summary = buildSummaryText(analysis, checked)
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'FristenPilot summary', text: summary })
+        return
+      }
+      throw new Error('Web Share unavailable')
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
+      try {
+        await navigator.clipboard.writeText(summary)
+      } catch {
+        /* clipboard unavailable: summary stays visible on the page */
+      }
+    }
+    setSummaryCopied(true)
+    window.setTimeout(() => setSummaryCopied(false), 2500)
+  }
+
   const copyDraft = async () => {
     try {
       await navigator.clipboard.writeText(draft)
@@ -137,6 +198,11 @@ export default function App() {
     <div className="page">
       <a className="skip-link" href="#letter-input">Skip to letter input</a>
 
+      <div className="print-only">
+        <h1>FristenPilot summary</h1>
+        <p>Not legal advice — verify against the original letter.</p>
+      </div>
+
       <header className="hero">
         <p className="eyebrow">For international residents in Germany</p>
         <h1>FristenPilot</h1>
@@ -146,7 +212,7 @@ export default function App() {
           sentence each finding came from.
         </p>
         <ul className="hero-points">
-          <li>🔒 100% local — your letter never leaves this device</li>
+          <li>🔒 100% local — paste text or drop a PDF; your letter never leaves this device</li>
           <li>🔎 Every finding links back to the original wording</li>
           <li>📅 One-click calendar reminder (.ics) + German reply draft</li>
         </ul>
@@ -159,7 +225,17 @@ export default function App() {
       </header>
 
       <main className="layout">
-        <section className="panel" aria-labelledby="input-heading">
+        <section
+          className={dragOver ? 'panel panel-dragover' : 'panel'}
+          aria-labelledby="input-heading"
+          onDragOver={(event) => { event.preventDefault(); setDragOver(true) }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(event) => {
+            event.preventDefault()
+            setDragOver(false)
+            void loadFile(event.dataTransfer.files?.[0])
+          }}
+        >
           <h2 id="input-heading">1 · Your letter</h2>
           <div className="example-row" role="group" aria-label="Load a synthetic example letter">
             {EXAMPLE_LETTERS.map((example) => (
@@ -179,6 +255,28 @@ export default function App() {
             Examples are fully synthetic — invented names, addresses and numbers.
             Or paste your own letter below; it is processed only in your browser.
           </p>
+
+          <div className="row no-print">
+            <button
+              type="button"
+              className="button button-ghost"
+              disabled={readingFile}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {readingFile ? '⏳ Reading file…' : '📄 Open PDF / .txt letter (local only)'}
+            </button>
+            <span className="muted small">…or drag &amp; drop the file onto this panel. Text-layer PDFs only — scans are not OCRed.</span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/pdf,.pdf,text/plain,.txt,.md"
+              className="visually-hidden"
+              aria-label="Open a PDF or text letter from this device"
+              onChange={(event) => void loadFile(event.target.files?.[0])}
+            />
+          </div>
+          {fileStatus && <p className="file-status" role="status">{fileStatus}</p>}
+          {fileError && <p className="file-error" role="alert">{fileError}</p>}
 
           <label htmlFor="letter-input">German official letter (paste text)</label>
           <textarea
@@ -216,6 +314,7 @@ export default function App() {
             <li><span className="swatch mark-document" /> Document</li>
             <li><span className="swatch mark-risk" /> Risk</li>
             <li><span className="swatch mark-sender" /> Sender</li>
+            <li><span className="swatch mark-payment" /> Payment (IBAN)</li>
           </ul>
         </section>
 
@@ -239,6 +338,12 @@ export default function App() {
                   </span>
                 )}
                 {deadline.uncertain && <span className="badge badge-warn">uncertain — verify</span>}
+              </p>
+            )}
+            {analysis.deadlines.length > 1 && (
+              <p className="small">
+                This letter has {analysis.deadlines.length} deadlines — the soonest is shown
+                above. All of them are listed under Findings; do not miss the others.
               </p>
             )}
           </div>
@@ -306,6 +411,18 @@ export default function App() {
               ))}
             </ul>
           )}
+
+          <div className="row no-print">
+            <button type="button" className="button button-ghost" onClick={() => void copySummary()}>
+              {summaryCopied ? '✓ Summary copied' : '📋 Copy / share summary'}
+            </button>
+            <button type="button" className="button button-ghost" onClick={() => window.print()}>
+              🖨️ Print / save as PDF
+            </button>
+            <span className="muted small" aria-live="polite">
+              {summaryCopied ? 'Summary copied — paste it anywhere.' : 'For an advice centre, a friend, or your files.'}
+            </span>
+          </div>
 
           <h3>3 · Calendar reminder &amp; reply draft</h3>
           <div className="row">

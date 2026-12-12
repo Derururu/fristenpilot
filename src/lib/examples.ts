@@ -71,7 +71,8 @@ Betreff: Einkommensteuerbescheid – Nachzahlung
 
 Sehr geehrter Herr Beispiel,
 
-für das vergangene Kalenderjahr ergibt sich eine Nachzahlung in Höhe von 1.248,50 €. Der Betrag ist bis zum 20.01.2027 fällig und unter Angabe Ihrer Steuernummer als Verwendungszweck zu überweisen.
+für das vergangene Kalenderjahr ergibt sich eine Nachzahlung in Höhe von 1.248,50 €. Der Betrag ist bis zum 20.01.2027 fällig und auf das Konto IBAN DE89 3704 0044 0532 0130 00 (BIC: COBADEHDXXX) zu überweisen.
+Verwendungszweck: Steuernummer 12/345/67890
 
 Bitte beachten Sie: Bei verspäteter Zahlung wird ein Säumniszuschlag erhoben. Nach fruchtlosem Ablauf der Frist kann die Vollstreckung eingeleitet werden. Sie erhalten dann eine Mahnung mit weiteren Kosten.
 

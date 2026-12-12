@@ -7,6 +7,7 @@ export type ExtractionKind =
   | 'sender'
   | 'risk'
   | 'reference'
+  | 'payment'
 
 export type Confidence = 'high' | 'medium' | 'uncertain'
 export type RiskLevel = 'high' | 'medium' | 'low' | 'unknown'
@@ -30,6 +31,10 @@ export interface Extraction {
   isoDate?: string
   /** Numeric amount in EUR for amount extractions. */
   amountEUR?: number
+  /** Normalised IBAN (no spaces) for payment extractions. */
+  iban?: string
+  /** True when the year was inferred for a date written without one. */
+  yearInferred?: boolean
   severity?: 'high' | 'medium'
 }
 
@@ -49,6 +54,8 @@ export interface Analysis {
   risks: Extraction[]
   sender?: Extraction
   references: Extraction[]
+  /** IBAN / BIC / Verwendungszweck payment details. */
+  paymentDetails: Extraction[]
   primaryDeadline?: Extraction
   riskLevel: RiskLevel
   uncertainties: string[]

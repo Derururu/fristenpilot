@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeLetter, parseGermanAmount } from './extract'
+import { addMonthsIso, addWorkingDaysIso, analyzeLetter, isValidIban, parseGermanAmount } from './extract'
+import { buildSummaryText } from './summary'
+import { detectFileKind, joinPdfTextItems } from './fileInput'
 import { generateICS } from './ics'
 import { generateGermanDraft } from './draft'
 import { analyzeWithFallback, getLLMConfig } from './llm'
@@ -163,5 +165,132 @@ describe('llm stub / fallback', () => {
     )
     expect(result.source).toBe('local')
     expect(result.analysis.primaryDeadline?.isoDate).toBe('2027-01-15')
+  })
+})
+
+
+describe('extractor hardening: date formats', () => {
+  it('extracts ISO and two-digit-year dates', () => {
+    expect(analyzeLetter('Bitte bis zum 2027-01-15 einreichen.', NOW).primaryDeadline?.isoDate).toBe('2027-01-15')
+    expect(analyzeLetter('Bitte bis zum 15.01.27 einreichen.', NOW).primaryDeadline?.isoDate).toBe('2027-01-15')
+  })
+
+  it('infers the year for dates written without one, and flags it', () => {
+    const a = analyzeLetter('Bitte reichen Sie die Unterlagen bis zum 15. Januar ein.', NOW)
+    expect(a.primaryDeadline?.isoDate).toBe('2027-01-15') // Dec 2026 -> next January
+    expect(a.primaryDeadline?.yearInferred).toBe(true)
+    expect(a.primaryDeadline?.uncertain).toBe(true)
+    expect(a.uncertainties.join(' ')).toMatch(/without a year/)
+    const b = analyzeLetter('Der Betrag ist bis 20.12. zu zahlen.', NOW)
+    expect(b.primaryDeadline?.isoDate).toBe('2026-12-20')
+  })
+
+  it('ignores bare day/month without deadline wording', () => {
+    const a = analyzeLetter('Geboren am 3. März, siehe Abschnitt 5.2. des Bescheids.', NOW)
+    expect(a.deadlines).toHaveLength(0)
+  })
+})
+
+describe('extractor hardening: relative deadlines', () => {
+  it('handles genitive "innerhalb eines Monats" as a calendar month', () => {
+    const text = 'Musterstadt, den 31.01.2027\nWiderspruch ist innerhalb eines Monats nach Bekanntgabe möglich.'
+    const a = analyzeLetter(text, NOW)
+    const rel = a.deadlines.find((d) => d.kind === 'relative-deadline')
+    expect(rel?.isoDate).toBe('2027-02-28') // clamped, not +30 days
+    expect(addMonthsIso('2026-12-12', 1)).toBe('2027-01-12')
+  })
+
+  it('skips weekends for Werktage', () => {
+    // Fri 11 Dec 2026 + 3 working days = Wed 16 Dec 2026
+    expect(addWorkingDaysIso('2026-12-11', 3)).toBe('2026-12-16')
+    const text = 'Musterstadt, den 11.12.2026\nBitte melden Sie sich innerhalb von drei Werktagen.'
+    const rel = analyzeLetter(text, NOW).deadlines.find((d) => d.kind === 'relative-deadline')
+    expect(rel?.isoDate).toBe('2026-12-16')
+    expect(rel?.detail).toMatch(/Saturdays and Sundays/)
+  })
+
+  it('recognises "Frist von …" and standalone "… nach Erhalt"', () => {
+    const a = analyzeLetter('Es gilt eine Frist von vier Wochen.', NOW)
+    expect(a.deadlines[0]?.isoDate).toBe('2027-01-09')
+    const b = analyzeLetter('Bitte antworten Sie spätestens zwei Wochen nach Erhalt dieses Schreibens.', NOW)
+    expect(b.deadlines).toHaveLength(1)
+    expect(b.deadlines[0]?.isoDate).toBe('2026-12-26')
+  })
+
+  it('does not double-count "innerhalb von zwei Wochen nach Erhalt"', () => {
+    const a = analyzeLetter(EXAMPLE_LETTERS[2].text, NOW)
+    const rel = a.deadlines.filter((d) => d.kind === 'relative-deadline')
+    expect(rel).toHaveLength(1)
+  })
+})
+
+describe('extractor hardening: amounts and documents', () => {
+  it('parses the "93,- €" shorthand', () => {
+    expect(parseGermanAmount('93,-')).toBe(93)
+    const a = analyzeLetter('Gebühr: 93,- €, weitere Kosten EUR 12,-- fällig.', NOW)
+    expect(a.amounts.map((x) => x.amountEUR)).toEqual([93, 12])
+  })
+
+  it('skips "kein … erforderlich" but finds a later positive mention', () => {
+    const a = analyzeLetter(
+      'Ein Passfoto ist nicht erforderlich. Bringen Sie aber ein biometrisches Passfoto zum Termin mit.',
+      NOW,
+    )
+    expect(a.documents.map((d) => d.label)).toContain('Passfoto')
+    const b = analyzeLetter('Es ist kein Mietvertrag erforderlich.', NOW)
+    expect(b.documents).toHaveLength(0)
+  })
+})
+
+describe('payment details: IBAN checksum', () => {
+  it('validates IBANs with mod-97 and formats them', () => {
+    expect(isValidIban('DE89 3704 0044 0532 0130 00')).toBe(true)
+    expect(isValidIban('DE89 3704 0044 0532 0130 01')).toBe(false)
+    const a = analyzeLetter(EXAMPLE_LETTERS[1].text, NOW)
+    const iban = a.paymentDetails.find((e) => e.iban)
+    expect(iban?.value).toBe('DE89 3704 0044 0532 0130 00')
+    expect(iban?.confidence).toBe('high')
+    expect(a.paymentDetails.some((e) => e.label.startsWith('Verwendungszweck'))).toBe(true)
+    expect(a.checklist.some((c) => c.detail?.includes('DE89 3704'))).toBe(true)
+  })
+
+  it('flags an IBAN with a wrong digit instead of trusting it', () => {
+    const a = analyzeLetter('Bitte überweisen Sie an IBAN DE89 3704 0044 0532 0130 01.', NOW)
+    const iban = a.paymentDetails.find((e) => e.iban)
+    expect(iban?.uncertain).toBe(true)
+    expect(a.uncertainties.join(' ')).toMatch(/checksum/)
+  })
+})
+
+describe('shareable summary', () => {
+  it('contains sender, deadline, checklist state and disclaimer', () => {
+    const a = analyzeLetter(EXAMPLE_LETTERS[1].text, NOW)
+    const firstCheck = a.checklist[0].id
+    const summary = buildSummaryText(a, { [firstCheck]: true }, NOW)
+    expect(summary).toContain('Finanzamt')
+    expect(summary).toContain('20 Jan 2027')
+    expect(summary).toContain('DE89 3704 0044 0532 0130 00')
+    expect(summary).toContain('- [x]')
+    expect(summary).toContain('Not legal advice')
+  })
+})
+
+describe('local file input helpers', () => {
+  it('detects PDF / text / unsupported files', () => {
+    expect(detectFileKind('bescheid.pdf')).toBe('pdf')
+    expect(detectFileKind('brief.txt')).toBe('text')
+    expect(detectFileKind('foto.jpg', 'image/jpeg')).toBe('unsupported')
+  })
+
+  it('joins pdf.js text items into lines', () => {
+    const text = joinPdfTextItems([
+      { str: 'Finanzamt' },
+      { str: 'Musterstadt', hasEOL: true },
+      { str: 'Bitte zahlen Sie bis zum' },
+      { str: '20.01.2027.', hasEOL: true },
+    ])
+    expect(text).toBe('Finanzamt Musterstadt\nBitte zahlen Sie bis zum 20.01.2027.')
+    const a = analyzeLetter(text, NOW)
+    expect(a.primaryDeadline?.isoDate).toBe('2027-01-20')
   })
 })
