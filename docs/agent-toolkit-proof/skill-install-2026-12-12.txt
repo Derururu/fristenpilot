@@ -1,0 +1,1 @@
+  Installed aws-amplify (v3) to Codex — ~/.agents/skills/.
